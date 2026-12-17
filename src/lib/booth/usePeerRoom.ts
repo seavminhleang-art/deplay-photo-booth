@@ -28,6 +28,13 @@ export type PeerMessage =
 
 const ID_PREFIX = "photo-booth-room-v1-";
 const CONNECT_TIMEOUT_MS = 15_000;
+// A guest keeps dialing a missing room for a while: the host may be
+// reloading, or its background tab may be reconnecting to the server.
+const JOIN_RETRIES = 6;
+const JOIN_RETRY_MS = 2_500;
+// A join can also vanish without an error (the host's old page is gone but the
+// server hasn't noticed yet), so each attempt gets a deadline too.
+const JOIN_ATTEMPT_MS = 8_000;
 
 const NETWORK_BLOCKED =
   "Couldn't link your two networks. Try both phones on the same Wi-Fi, or ask the booth owner to set up a TURN relay.";
@@ -131,6 +138,7 @@ export function usePeerRoom(opts: {
   }, []);
 
   // Signalling + data channel. Depends only on the room, never on the camera.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` re-runs it on Retry
   useEffect(() => {
     if (!role || !code) return;
     let cancelled = false;
@@ -139,6 +147,16 @@ export function usePeerRoom(opts: {
     setStatus("connecting");
     setError(null);
     let opened = false;
+    let joinTries = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let attemptTimer: ReturnType<typeof setTimeout> | undefined;
+    // Browsers pause background tabs, which can drop the host off the
+    // signalling server. Re-register as soon as the tab is visible again.
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (peer && !peer.destroyed && peer.disconnected) peer.reconnect();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     const fail = (message: string) => {
       if (cancelled) return;
       setError(message);
@@ -154,8 +172,10 @@ export function usePeerRoom(opts: {
     }, CONNECT_TIMEOUT_MS);
 
     const wireData = (conn: DataConnection) => {
-      connRef.current?.close();
+      // Swap first, so the old connection's close handler sees it's stale.
+      const old = connRef.current;
       connRef.current = conn;
+      old?.close();
       conn.on("open", () => {
         if (!cancelled && connRef.current === conn) setStatus("connected");
       });
@@ -177,6 +197,25 @@ export function usePeerRoom(opts: {
       .then(({ default: PeerCtor }) => {
         if (cancelled) return;
         const options = { config: { iceServers: iceServers() } };
+        const dial = () => {
+          if (cancelled || p.destroyed) return;
+          clearTimeout(retryTimer);
+          clearTimeout(attemptTimer);
+          joinTries += 1;
+          const conn = p.connect(hostId, { reliable: true });
+          wireData(conn);
+          attemptTimer = setTimeout(() => {
+            if (cancelled || conn.open || connRef.current !== conn) return;
+            if (joinTries < JOIN_RETRIES) {
+              dial();
+            } else {
+              connRef.current = null;
+              conn.close();
+              fail(describe("peer-unavailable"));
+            }
+          }, JOIN_ATTEMPT_MS);
+          conn.on("open", () => clearTimeout(attemptTimer));
+        };
         const p =
           role === "host"
             ? new PeerCtor(hostId, options)
@@ -189,7 +228,7 @@ export function usePeerRoom(opts: {
           opened = true;
           clearTimeout(timeout);
           if (role === "host") setStatus("waiting");
-          else wireData(p.connect(hostId, { reliable: true }));
+          else dial();
         });
         p.on("connection", wireData);
         p.on("call", (call) => {
@@ -201,8 +240,18 @@ export function usePeerRoom(opts: {
           if (!cancelled && !p.destroyed) p.reconnect();
         });
         p.on("error", (err) => {
+          const type = (err as { type?: string }).type;
+          if (
+            role === "guest" &&
+            type === "peer-unavailable" &&
+            joinTries < JOIN_RETRIES
+          ) {
+            clearTimeout(attemptTimer);
+            retryTimer = setTimeout(dial, JOIN_RETRY_MS);
+            return;
+          }
           clearTimeout(timeout);
-          fail(describe((err as { type?: string }).type));
+          fail(describe(type));
         });
       })
       .catch(() => {
@@ -213,6 +262,9 @@ export function usePeerRoom(opts: {
     return () => {
       cancelled = true;
       clearTimeout(timeout);
+      clearTimeout(retryTimer);
+      clearTimeout(attemptTimer);
+      document.removeEventListener("visibilitychange", onVisible);
       connRef.current = null;
       mediaRef.current = null;
       peerRef.current = null;
