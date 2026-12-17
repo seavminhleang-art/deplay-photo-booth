@@ -266,7 +266,11 @@ export function ResultScreen({
         {friend?.stream && (
           <div className="flex items-center gap-2 rounded-full border border-white/10 bg-white/5 py-1 pl-1 pr-3 text-xs text-white/70 backdrop-blur-xl">
             <span className="size-8 overflow-hidden rounded-full ring-2 ring-emerald-400/70">
-              <VideoView stream={friend.stream} muted={false} />
+              <VideoView
+                stream={friend.stream}
+                muted={false}
+                unmuteHint={false}
+              />
             </span>
             Friend is here
           </div>

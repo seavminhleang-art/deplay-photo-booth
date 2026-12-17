@@ -125,6 +125,11 @@ function Stage({
               effect={effect}
             />
           )}
+          {overlay && (
+            <div className="absolute inset-0 z-20 grid place-items-center bg-black/70 px-6 text-center backdrop-blur-sm">
+              {overlay}
+            </div>
+          )}
           {duo && <NameTag side="left">You</NameTag>}
         </div>
         {duo && (
@@ -152,12 +157,6 @@ function Stage({
           </div>
         )}
       </div>
-
-      {overlay && (
-        <div className="absolute inset-0 grid place-items-center bg-black/70 backdrop-blur-sm">
-          {overlay}
-        </div>
-      )}
 
       {shoot.shooting && (
         <div className="absolute left-4 top-4 flex items-center gap-2 rounded-full bg-black/50 px-3 py-1.5 text-xs font-medium backdrop-blur-md">
@@ -254,12 +253,19 @@ function FaceEffectCanvas({
           angle: renderedPose.angle + angleDelta * follow,
         };
       }
-      drawFaceEffect(ctx, effect, renderedPose, video.videoWidth, video.videoHeight, {
-        x: 0,
-        y: 0,
-        w: box.clientWidth,
-        h: box.clientHeight,
-      });
+      drawFaceEffect(
+        ctx,
+        effect,
+        renderedPose,
+        video.videoWidth,
+        video.videoHeight,
+        {
+          x: 0,
+          y: 0,
+          w: box.clientWidth,
+          h: box.clientHeight,
+        },
+      );
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);

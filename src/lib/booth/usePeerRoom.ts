@@ -49,8 +49,9 @@ function describe(type: string | undefined): string {
 
 /**
  * Connects two booths peer-to-peer: the host opens a room under its code, the
- * guest dials it. Video/audio goes over a media call, booth events over a data
- * channel.
+ * guest dials it. Booth events go over a data channel. Video/audio goes over a
+ * separate media call, which the guest places once the data channel is open
+ * and its camera is ready, so a late camera never tears down the room.
  */
 export function usePeerRoom(opts: {
   role: Role | null;
@@ -62,15 +63,38 @@ export function usePeerRoom(opts: {
   const [status, setStatus] = useState<PeerStatus>("idle");
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [incomingCall, setIncomingCall] = useState<MediaConnection | null>(
+    null,
+  );
   const connRef = useRef<DataConnection | null>(null);
+  const peerRef = useRef<Peer | null>(null);
+  const mediaRef = useRef<MediaConnection | null>(null);
   const onMessageRef = useRef(opts.onMessage);
 
   useEffect(() => {
     onMessageRef.current = opts.onMessage;
   });
 
+  const wireMedia = useCallback((call: MediaConnection) => {
+    if (mediaRef.current && mediaRef.current !== call) mediaRef.current.close();
+    mediaRef.current = call;
+    call.on("stream", (s) => {
+      if (mediaRef.current === call) setRemoteStream(s);
+    });
+    const drop = () => {
+      if (mediaRef.current !== call) return;
+      mediaRef.current = null;
+      setRemoteStream(null);
+    };
+    // Fires when the video link itself fails (e.g. ICE failure), so the stage
+    // falls back to the waiting view instead of a frozen black frame.
+    call.on("close", drop);
+    call.on("error", drop);
+  }, []);
+
+  // Signalling + data channel. Depends only on the room, never on the camera.
   useEffect(() => {
-    if (!role || !code || !localStream) return;
+    if (!role || !code) return;
     let cancelled = false;
     let peer: Peer | null = null;
     const hostId = ID_PREFIX + code;
@@ -81,20 +105,16 @@ export function usePeerRoom(opts: {
       connRef.current?.close();
       connRef.current = conn;
       conn.on("open", () => {
-        if (!cancelled) setStatus("connected");
+        if (!cancelled && connRef.current === conn) setStatus("connected");
       });
       conn.on("data", (d) => onMessageRef.current(d as PeerMessage));
       conn.on("close", () => {
         if (cancelled || connRef.current !== conn) return;
         connRef.current = null;
+        mediaRef.current?.close();
+        mediaRef.current = null;
         setRemoteStream(null);
         setStatus(role === "host" ? "waiting" : "disconnected");
-      });
-    };
-
-    const wireMedia = (call: MediaConnection) => {
-      call.on("stream", (s) => {
-        if (!cancelled) setRemoteStream(s);
       });
     };
 
@@ -102,20 +122,17 @@ export function usePeerRoom(opts: {
       if (cancelled) return;
       const p = role === "host" ? new PeerCtor(hostId) : new PeerCtor();
       peer = p;
+      peerRef.current = p;
 
       p.on("open", () => {
         if (cancelled) return;
-        if (role === "host") {
-          setStatus("waiting");
-        } else {
-          wireData(p.connect(hostId, { reliable: true }));
-          wireMedia(p.call(hostId, localStream));
-        }
+        if (role === "host") setStatus("waiting");
+        else wireData(p.connect(hostId, { reliable: true }));
       });
       p.on("connection", wireData);
       p.on("call", (call) => {
-        call.answer(localStream);
-        wireMedia(call);
+        if (cancelled) return;
+        setIncomingCall(call);
       });
       p.on("disconnected", () => {
         // Lost the signalling server only; the live call may still be fine.
@@ -131,11 +148,33 @@ export function usePeerRoom(opts: {
     return () => {
       cancelled = true;
       connRef.current = null;
+      mediaRef.current = null;
+      peerRef.current = null;
       peer?.destroy();
+      setIncomingCall(null);
       setRemoteStream(null);
       setStatus("idle");
     };
-  }, [role, code, localStream]);
+  }, [role, code]);
+
+  // Guest: place the video call once the room is joined and the camera is on.
+  useEffect(() => {
+    if (role !== "guest" || !code || status !== "connected" || !localStream)
+      return;
+    const p = peerRef.current;
+    if (!p || p.destroyed) return;
+    const call = p.call(ID_PREFIX + code, localStream);
+    wireMedia(call);
+    return () => call.close();
+  }, [role, code, status, localStream, wireMedia]);
+
+  // Host: answer the guest's call as soon as our own camera is ready.
+  useEffect(() => {
+    if (!incomingCall || !localStream) return;
+    incomingCall.answer(localStream);
+    wireMedia(incomingCall);
+    return () => incomingCall.close();
+  }, [incomingCall, localStream, wireMedia]);
 
   const send = useCallback((msg: PeerMessage) => {
     const conn = connRef.current;

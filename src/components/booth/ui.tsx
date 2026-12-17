@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode, RefObject } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type IconProps = { className?: string };
 
@@ -181,25 +182,82 @@ export function VideoView({
   videoRef,
   className = "",
   style,
+  unmuteHint = true,
 }: {
   stream: MediaStream | null;
   muted: boolean;
+  /** Show a "tap to hear" button when the browser blocks autoplay sound. */
+  unmuteHint?: boolean;
   videoRef?: RefObject<HTMLVideoElement | null>;
   className?: string;
   style?: React.CSSProperties;
 }) {
+  const elRef = useRef<HTMLVideoElement | null>(null);
+  const [soundBlocked, setSoundBlocked] = useState(false);
+
+  useEffect(() => {
+    const el = elRef.current;
+    if (!el) return;
+    setSoundBlocked(false);
+    if (el.srcObject !== stream) el.srcObject = stream;
+    // React doesn't keep the `muted` property in sync, so set it directly.
+    el.muted = muted;
+    if (!stream) return;
+    let cancelled = false;
+    const tryPlay = () => {
+      el.play().catch((err: unknown) => {
+        if (cancelled) return;
+        // Browsers block autoplay with sound until the user taps the page.
+        // Play muted so the picture still shows, and offer a tap to unmute.
+        if (
+          err instanceof DOMException &&
+          err.name === "NotAllowedError" &&
+          !el.muted
+        ) {
+          el.muted = true;
+          setSoundBlocked(true);
+          el.play().catch(() => {});
+        }
+      });
+    };
+    tryPlay();
+    // Remote tracks can arrive after the stream is attached.
+    stream.addEventListener("addtrack", tryPlay);
+    return () => {
+      cancelled = true;
+      stream.removeEventListener("addtrack", tryPlay);
+    };
+  }, [stream, muted]);
+
   return (
-    <video
-      ref={(el) => {
-        if (el && el.srcObject !== stream) el.srcObject = stream;
-        if (videoRef) videoRef.current = el;
-      }}
-      autoPlay
-      playsInline
-      muted={muted}
-      style={style}
-      className={`h-full w-full -scale-x-100 object-cover ${className}`}
-    />
+    <>
+      <video
+        ref={(el) => {
+          elRef.current = el;
+          if (videoRef) videoRef.current = el;
+        }}
+        autoPlay
+        playsInline
+        muted={muted}
+        style={style}
+        className={`h-full w-full -scale-x-100 object-cover ${className}`}
+      />
+      {soundBlocked && unmuteHint && (
+        <button
+          type="button"
+          onClick={() => {
+            const el = elRef.current;
+            if (!el) return;
+            el.muted = false;
+            el.play().catch(() => {});
+            setSoundBlocked(false);
+          }}
+          className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-black/60 px-3 py-1.5 text-xs font-medium backdrop-blur-md transition hover:bg-black/75"
+        >
+          <Icon.Mic className="size-3.5" /> Tap to hear your friend
+        </button>
+      )}
+    </>
   );
 }
 
