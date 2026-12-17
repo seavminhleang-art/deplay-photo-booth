@@ -70,6 +70,7 @@ function LayoutDiagram({ id }: { id: LayoutId }) {
 function Stage({
   localStream,
   cameraError,
+  onCameraRetry,
   localVideoRef,
   remoteVideoRef,
   filter,
@@ -82,6 +83,7 @@ function Stage({
 }: {
   localStream: MediaStream | null;
   cameraError: string | null;
+  onCameraRetry: () => void;
   localVideoRef: RefObject<HTMLVideoElement | null>;
   remoteVideoRef: RefObject<HTMLVideoElement | null>;
   filter: FilterId;
@@ -99,6 +101,13 @@ function Stage({
       <div className="max-w-sm px-6 text-center">
         <Icon.Camera className="mx-auto mb-3 size-8 text-rose-300" />
         <p className="text-sm text-white/80">{cameraError}</p>
+        <button
+          type="button"
+          onClick={onCameraRetry}
+          className="mt-4 h-9 rounded-full bg-white/10 px-4 text-sm font-medium transition hover:bg-white/20"
+        >
+          Try again
+        </button>
       </div>
     );
   } else if (!localStream) {
@@ -350,6 +359,7 @@ function WaitingForFriend({ duo }: { duo: DuoInfo }) {
 export function BoothScreen({
   localStream,
   cameraError,
+  onCameraRetry,
   localVideoRef,
   remoteVideoRef,
   duo,
@@ -365,6 +375,7 @@ export function BoothScreen({
 }: {
   localStream: MediaStream | null;
   cameraError: string | null;
+  onCameraRetry: () => void;
   localVideoRef: RefObject<HTMLVideoElement | null>;
   remoteVideoRef: RefObject<HTMLVideoElement | null>;
   duo: DuoInfo | null;
@@ -449,6 +460,7 @@ export function BoothScreen({
           <Stage
             localStream={localStream}
             cameraError={cameraError}
+            onCameraRetry={onCameraRetry}
             localVideoRef={localVideoRef}
             remoteVideoRef={remoteVideoRef}
             filter={config.filter}

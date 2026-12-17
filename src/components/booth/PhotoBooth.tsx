@@ -296,6 +296,7 @@ export function PhotoBooth() {
       <BoothScreen
         localStream={camera.stream}
         cameraError={camera.error}
+        onCameraRetry={camera.retry}
         localVideoRef={localVideoRef}
         remoteVideoRef={remoteVideoRef}
         duo={

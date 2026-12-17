@@ -24,7 +24,10 @@ export type BoothConfig = {
 export type PeerMessage =
   | ({ type: "config" } & BoothConfig)
   | ({ type: "start" } & BoothConfig)
-  | { type: "strip"; data: ArrayBuffer; mime: string };
+  | { type: "strip"; data: ArrayBuffer; mime: string }
+  // Host's camera changed mid-call (e.g. turned on after "Try again"): the
+  // guest places the call again so the new video is sent.
+  | { type: "recall" };
 
 const ID_PREFIX = "photo-booth-room-v1-";
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -102,6 +105,8 @@ export function usePeerRoom(opts: {
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [recall, setRecall] = useState(0);
+  const answeredRef = useRef<MediaConnection | null>(null);
   const [incomingCall, setIncomingCall] = useState<MediaConnection | null>(
     null,
   );
@@ -179,7 +184,11 @@ export function usePeerRoom(opts: {
       conn.on("open", () => {
         if (!cancelled && connRef.current === conn) setStatus("connected");
       });
-      conn.on("data", (d) => onMessageRef.current(d as PeerMessage));
+      conn.on("data", (d) => {
+        const msg = d as PeerMessage;
+        if (msg.type === "recall") setRecall((n) => n + 1);
+        else onMessageRef.current(msg);
+      });
       conn.on("error", (err) => {
         if (isNegotiationFailure(err)) fail(NETWORK_BLOCKED);
       });
@@ -266,7 +275,9 @@ export function usePeerRoom(opts: {
       clearTimeout(attemptTimer);
       document.removeEventListener("visibilitychange", onVisible);
       connRef.current = null;
+      mediaRef.current?.close();
       mediaRef.current = null;
+      answeredRef.current = null;
       peerRef.current = null;
       peer?.destroy();
       setIncomingCall(null);
@@ -275,7 +286,9 @@ export function usePeerRoom(opts: {
     };
   }, [role, code, attempt]);
 
-  // Guest: place the video call once the room is joined and the camera is on.
+  // Guest: place the video call once the room is joined and the camera is on,
+  // and again whenever either side's camera changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `recall` re-runs it when the host asks
   useEffect(() => {
     if (role !== "guest" || !code || status !== "connected" || !localStream)
       return;
@@ -284,14 +297,21 @@ export function usePeerRoom(opts: {
     const call = p.call(ID_PREFIX + code, localStream);
     wireMedia(call);
     return () => call.close();
-  }, [role, code, status, localStream, wireMedia]);
+  }, [role, code, status, localStream, wireMedia, recall]);
 
-  // Host: answer the guest's call as soon as our own camera is ready.
+  // Host: answer the guest's call as soon as our own camera is ready. A call
+  // can only be answered once, so if our camera changes later, ask the guest
+  // to call again.
   useEffect(() => {
     if (!incomingCall || !localStream) return;
+    if (answeredRef.current === incomingCall) {
+      const conn = connRef.current;
+      if (conn?.open) conn.send({ type: "recall" } satisfies PeerMessage);
+      return;
+    }
+    answeredRef.current = incomingCall;
     incomingCall.answer(localStream);
     wireMedia(incomingCall);
-    return () => incomingCall.close();
   }, [incomingCall, localStream, wireMedia]);
 
   const send = useCallback((msg: PeerMessage) => {
