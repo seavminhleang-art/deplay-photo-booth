@@ -29,6 +29,36 @@ export type PeerMessage =
 const ID_PREFIX = "photo-booth-room-v1-";
 const CONNECT_TIMEOUT_MS = 15_000;
 
+const NETWORK_BLOCKED =
+  "Couldn't link your two networks. Try both phones on the same Wi-Fi, or ask the booth owner to set up a TURN relay.";
+
+/**
+ * Devices on different networks (e.g. Wi-Fi + mobile data) usually can't
+ * reach each other directly and need a TURN relay. Set one in `.env.local`:
+ *   NEXT_PUBLIC_TURN_URLS=turn:relay.example.com:443?transport=tcp,turns:relay.example.com:443
+ *   NEXT_PUBLIC_TURN_USERNAME=...
+ *   NEXT_PUBLIC_TURN_CREDENTIAL=...
+ */
+function iceServers(): RTCIceServer[] {
+  const servers: RTCIceServer[] = [
+    { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
+  ];
+  const urls = process.env.NEXT_PUBLIC_TURN_URLS?.split(",")
+    .map((u) => u.trim())
+    .filter(Boolean);
+  if (urls?.length) {
+    servers.push({
+      urls,
+      username: process.env.NEXT_PUBLIC_TURN_USERNAME,
+      credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL,
+    });
+  }
+  return servers;
+}
+
+const isNegotiationFailure = (err: unknown) =>
+  (err as { type?: string } | null)?.type === "negotiation-failed";
+
 export function makeRoomCode(): string {
   const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   const bytes = crypto.getRandomValues(new Uint8Array(6));
@@ -91,7 +121,13 @@ export function usePeerRoom(opts: {
     // Fires when the video link itself fails (e.g. ICE failure), so the stage
     // falls back to the waiting view instead of a frozen black frame.
     call.on("close", drop);
-    call.on("error", drop);
+    call.on("error", (err) => {
+      if (mediaRef.current === call && isNegotiationFailure(err)) {
+        setError(NETWORK_BLOCKED);
+        setStatus("error");
+      }
+      drop();
+    });
   }, []);
 
   // Signalling + data channel. Depends only on the room, never on the camera.
@@ -124,6 +160,9 @@ export function usePeerRoom(opts: {
         if (!cancelled && connRef.current === conn) setStatus("connected");
       });
       conn.on("data", (d) => onMessageRef.current(d as PeerMessage));
+      conn.on("error", (err) => {
+        if (isNegotiationFailure(err)) fail(NETWORK_BLOCKED);
+      });
       conn.on("close", () => {
         if (cancelled || connRef.current !== conn) return;
         connRef.current = null;
@@ -137,7 +176,11 @@ export function usePeerRoom(opts: {
     import("peerjs")
       .then(({ default: PeerCtor }) => {
         if (cancelled) return;
-        const p = role === "host" ? new PeerCtor(hostId) : new PeerCtor();
+        const options = { config: { iceServers: iceServers() } };
+        const p =
+          role === "host"
+            ? new PeerCtor(hostId, options)
+            : new PeerCtor(options);
         peer = p;
         peerRef.current = p;
 
