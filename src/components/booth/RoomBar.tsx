@@ -13,6 +13,21 @@ const STATUS: Record<PeerStatus, { label: string; dot: string }> = {
   error: { label: "Connection error", dot: "bg-rose-400" },
 };
 
+/**
+ * Where invite links point. Vercel preview URLs sit behind Vercel's login
+ * ("Deployment Protection"), so a friend opening one gets redirected to a
+ * Vercel sign-in page. Send them to the public production site instead.
+ * NEXT_PUBLIC_SITE_URL overrides (e.g. a custom domain); Vercel sets
+ * NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL automatically at build time.
+ */
+function inviteOrigin(): string {
+  const site = process.env.NEXT_PUBLIC_SITE_URL;
+  if (site) return site.replace(/\/+$/, "");
+  const prod = process.env.NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL;
+  if (prod) return `https://${prod}`;
+  return window.location.origin;
+}
+
 export function RoomBar({
   code,
   status,
@@ -28,7 +43,7 @@ export function RoomBar({
   const s = STATUS[status];
 
   const copyInvite = async () => {
-    const link = `${window.location.origin}${window.location.pathname}?room=${code}`;
+    const link = `${inviteOrigin()}${window.location.pathname}?room=${code}`;
     try {
       await navigator.clipboard.writeText(link);
       setCopied(true);
