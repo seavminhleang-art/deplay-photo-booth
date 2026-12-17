@@ -40,6 +40,7 @@ export type DuoInfo = {
   remoteStream: MediaStream | null;
   muted: boolean;
   onToggleMute: () => void;
+  onRetry: () => void;
 };
 
 function LayoutDiagram({ id }: { id: LayoutId }) {
@@ -301,8 +302,15 @@ function NameTag({
 function WaitingForFriend({ duo }: { duo: DuoInfo }) {
   if (duo.status === "error") {
     return (
-      <div className="grid h-full place-items-center p-6 text-center">
+      <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
         <p className="text-sm text-rose-200">{duo.error}</p>
+        <button
+          type="button"
+          onClick={duo.onRetry}
+          className="h-9 rounded-full bg-white/10 px-4 text-sm font-medium transition hover:bg-white/20"
+        >
+          Retry
+        </button>
       </div>
     );
   }
@@ -318,6 +326,8 @@ function WaitingForFriend({ duo }: { duo: DuoInfo }) {
       </span>
       {linking ? (
         <p className="text-sm text-white/70">Getting your friend's camera…</p>
+      ) : duo.status === "connecting" || duo.status === "idle" ? (
+        <p className="text-sm text-white/70">Connecting…</p>
       ) : duo.status === "disconnected" ? (
         <p className="text-sm text-white/70">
           Your friend left. Go back to rejoin.

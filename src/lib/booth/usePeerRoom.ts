@@ -27,6 +27,7 @@ export type PeerMessage =
   | { type: "strip"; data: ArrayBuffer; mime: string };
 
 const ID_PREFIX = "photo-booth-room-v1-";
+const CONNECT_TIMEOUT_MS = 15_000;
 
 export function makeRoomCode(): string {
   const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -63,6 +64,7 @@ export function usePeerRoom(opts: {
   const [status, setStatus] = useState<PeerStatus>("idle");
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [incomingCall, setIncomingCall] = useState<MediaConnection | null>(
     null,
   );
@@ -100,6 +102,20 @@ export function usePeerRoom(opts: {
     const hostId = ID_PREFIX + code;
     setStatus("connecting");
     setError(null);
+    let opened = false;
+    const fail = (message: string) => {
+      if (cancelled) return;
+      setError(message);
+      setStatus("error");
+    };
+    // Without this the booth would spin on "connecting" forever when the
+    // signalling server can't be reached.
+    const timeout = setTimeout(() => {
+      if (!opened)
+        fail(
+          "Couldn't reach the connection server. Check your internet, then tap Retry.",
+        );
+    }, CONNECT_TIMEOUT_MS);
 
     const wireData = (conn: DataConnection) => {
       connRef.current?.close();
@@ -118,35 +134,42 @@ export function usePeerRoom(opts: {
       });
     };
 
-    import("peerjs").then(({ default: PeerCtor }) => {
-      if (cancelled) return;
-      const p = role === "host" ? new PeerCtor(hostId) : new PeerCtor();
-      peer = p;
-      peerRef.current = p;
+    import("peerjs")
+      .then(({ default: PeerCtor }) => {
+        if (cancelled) return;
+        const p = role === "host" ? new PeerCtor(hostId) : new PeerCtor();
+        peer = p;
+        peerRef.current = p;
 
-      p.on("open", () => {
-        if (cancelled) return;
-        if (role === "host") setStatus("waiting");
-        else wireData(p.connect(hostId, { reliable: true }));
+        p.on("open", () => {
+          if (cancelled) return;
+          opened = true;
+          clearTimeout(timeout);
+          if (role === "host") setStatus("waiting");
+          else wireData(p.connect(hostId, { reliable: true }));
+        });
+        p.on("connection", wireData);
+        p.on("call", (call) => {
+          if (cancelled) return;
+          setIncomingCall(call);
+        });
+        p.on("disconnected", () => {
+          // Lost the signalling server only; the live call may still be fine.
+          if (!cancelled && !p.destroyed) p.reconnect();
+        });
+        p.on("error", (err) => {
+          clearTimeout(timeout);
+          fail(describe((err as { type?: string }).type));
+        });
+      })
+      .catch(() => {
+        clearTimeout(timeout);
+        fail("Couldn't load the video call. Reload the page and try again.");
       });
-      p.on("connection", wireData);
-      p.on("call", (call) => {
-        if (cancelled) return;
-        setIncomingCall(call);
-      });
-      p.on("disconnected", () => {
-        // Lost the signalling server only; the live call may still be fine.
-        if (!cancelled && !p.destroyed) p.reconnect();
-      });
-      p.on("error", (err) => {
-        if (cancelled) return;
-        setError(describe((err as { type?: string }).type));
-        setStatus("error");
-      });
-    });
 
     return () => {
       cancelled = true;
+      clearTimeout(timeout);
       connRef.current = null;
       mediaRef.current = null;
       peerRef.current = null;
@@ -155,7 +178,7 @@ export function usePeerRoom(opts: {
       setRemoteStream(null);
       setStatus("idle");
     };
-  }, [role, code]);
+  }, [role, code, attempt]);
 
   // Guest: place the video call once the room is joined and the camera is on.
   useEffect(() => {
@@ -181,5 +204,7 @@ export function usePeerRoom(opts: {
     if (conn?.open) conn.send(msg);
   }, []);
 
-  return { status, remoteStream, error, send };
+  const retry = useCallback(() => setAttempt((a) => a + 1), []);
+
+  return { status, remoteStream, error, send, retry };
 }

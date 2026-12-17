@@ -304,6 +304,7 @@ export function PhotoBooth() {
                 remoteStream: peer.remoteStream,
                 muted,
                 onToggleMute: () => setMuted(!muted),
+                onRetry: peer.retry,
               }
             : null
         }
