@@ -13,6 +13,7 @@ import {
   type Role,
   usePeerRoom,
 } from "@/lib/booth/usePeerRoom";
+import { usePlaceholderStream } from "@/lib/booth/usePlaceholderStream";
 import { BoothScreen, type ShootState } from "./BoothScreen";
 import { HomeScreen } from "./HomeScreen";
 import { type FrameSettings, ResultScreen } from "./ResultScreen";
@@ -151,10 +152,12 @@ export function PhotoBooth() {
     }
   };
 
+  // Without a camera, still join the room with a "Camera off" card.
+  const placeholder = usePlaceholderStream(duo !== null && !!camera.error);
   const peer = usePeerRoom({
     role: duo?.role ?? null,
     code: duo?.code ?? null,
-    localStream: camera.stream,
+    localStream: camera.stream ?? placeholder,
     onMessage,
   });
 
